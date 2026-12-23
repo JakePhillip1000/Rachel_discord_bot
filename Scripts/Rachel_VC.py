@@ -1,4 +1,5 @@
 import discord
+from discord import app_commands
 from discord.ext import commands
 import asyncio
 import yt_dlp
@@ -21,7 +22,8 @@ class RachelVC:
         self.register_commands()
 
     def register_commands(self):
-        @self.bot.command(name="join")
+        @self.bot.hybrid_command(name="join", description="Join your voice channel")
+        @commands.guild_only()
         async def join(ctx):
             if ctx.author.voice is None:
                 await ctx.send("Join a VC first!")
@@ -32,7 +34,8 @@ class RachelVC:
             await ctx.author.voice.channel.connect()
             await ctx.send(f"Joined {ctx.author.voice.channel.name}")
 
-        @self.bot.command(name="leave")
+        @self.bot.hybrid_command(name="leave", description="Leave the voice channel")
+        @commands.guild_only()
         async def leave(ctx):
             if ctx.voice_client:
                 await ctx.voice_client.disconnect()
@@ -40,27 +43,36 @@ class RachelVC:
             else:
                 await ctx.send("Not in a VC.")
 
-        @self.bot.command(name="play")
+        @self.bot.hybrid_command(name="play", description="Find and play a song")
+        @commands.guild_only()
+        @app_commands.describe(query="Song name or URL")
         async def play(ctx, *, query: str):
             await self.add_to_queue(ctx, query)
 
-        @self.bot.command(name="pause")
+        @self.bot.hybrid_command(name="pause", description="Pause the current song")
+        @commands.guild_only()
         async def pause(ctx):
             voice = ctx.guild.voice_client
             if voice and voice.is_playing():
                 voice.pause()
+                if ctx.interaction:
+                    await ctx.send("Paused.")
             else:
                 await ctx.send("Nothing is playing.")
 
-        @self.bot.command(name="resume")
+        @self.bot.hybrid_command(name="resume", description="Resume the current song")
+        @commands.guild_only()
         async def resume(ctx):
             voice = ctx.guild.voice_client
             if voice and voice.is_paused():
                 voice.resume()
+                if ctx.interaction:
+                    await ctx.send("Resumed.")
             else:
                 await ctx.send("Nothing is paused.")
 
-        @self.bot.command(name="stop")
+        @self.bot.hybrid_command(name="stop", description="Stop the current song")
+        @commands.guild_only()
         async def stop(ctx): # stop the music
             voice = ctx.voice_client
             if voice and voice.is_playing():
@@ -69,19 +81,29 @@ class RachelVC:
             else:
                 await ctx.send("Nothing to stop.")
 
-        @self.bot.command(name="queue")
+        @self.bot.hybrid_command(name="queue", description="Add a song to the queue")
+        @commands.guild_only()
+        @app_commands.describe(query="Song name or URL")
         async def queue_cmd(ctx, *, query: str):
             await self.add_to_queue(ctx, query)
 
-        @self.bot.command(name="next")
+        @self.bot.hybrid_command(name="next", description="Skip to the next song")
+        @commands.guild_only()
         async def next_cmd(ctx):
             voice = ctx.guild.voice_client
             if voice and voice.is_playing():
                 voice.stop()
+                if ctx.interaction:
+                    await ctx.send("Skipped.")
             else:
                 await self.play_next(ctx)
 
     async def add_to_queue(self, ctx, query: str):
+        if ctx.voice_client is None and ctx.author.voice is None:
+            await ctx.send("Join a VC first!")
+            return
+
+        await ctx.defer()
         guild_id = ctx.guild.id
         if guild_id not in self.queue:
             self.queue[guild_id] = []

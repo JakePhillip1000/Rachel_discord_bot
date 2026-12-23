@@ -5,12 +5,13 @@ import random
 import yt_dlp  
 from itertools import cycle, chain
 import os
-from datetime import datetime
 import json
 import requests
+from pathlib import Path
 
 # This is the main class of Rachel bot
 class RachelBot(commands.Bot):
+    ##### Every commands always start with "!"
     def __init__(self, command_prefix="!", intents=None):
         # import here to prevent circular import
         from Scripts.Rachel_VC import RachelVC
@@ -41,84 +42,14 @@ class RachelBot(commands.Bot):
         # this method will bind the loop (call the methods)
         self.change_bot_status = tasks.loop(seconds=10)(self._change_bot_status)
 
-    async def setup_hook(self): # (built-in functions)
+    async def setup_hook(self): ### the built in function
+        from Scripts.RachelCommand import RachelCommand
+        from Scripts.RachelCommandSuggestion import RachelCommandSuggest
         from Scripts.Rachel_detect import RachelDetect
         self.rachel_detect = RachelDetect(self)
 
-        command = "hello"
-        @self.command(name=command, aliases = ["helo", "hi", "helol"])
-        async def hello(ctx): # user need to type !hello in order to activate this
-            rd_hello = ["Hello my friend", "Yo my friend", "WHAT'S UP my friend"]
-            await ctx.send("{0} {1}".format(random.choice(rd_hello), ctx.author.mention))
-
-        command_name = "goodnight"
-        raw_aliases = ["GN", "GoodNight", "goodnight"]
-        aliases = [alias.lower().replace(" ", "") for alias in raw_aliases if alias.lower().replace(" ", "") != command_name]
-        
-        @self.command(name=command_name, aliases=aliases)
-        async def goodnight(ctx):
-            gn_txt_rd = ["Goodnight", "gn", "💤"]
-            await ctx.send(f"{random.choice(gn_txt_rd)} {ctx.author.mention} 😴💤")
-
-        @self.command()
-        @commands.has_permissions(kick_members=True)
-        async def kick(ctx, member: discord.Member, *, reason=None):
-            try:
-                await member.kick(reason=reason)
-                self.kicked_users[member.id] = datetime.now()
-                await ctx.send(f"{member.mention} has been kicked from the server.")
-                await ctx.send(f"Goodbye {member}")
-            except discord.Forbidden:
-                await ctx.send(f"I cannot click this user: {member.mention}")
-            except discord.HTTPException:
-                await ctx.send("Cannot kick")
-
-        @kick.error
-        async def kick_error(ctx, error):
-            if isinstance(error, commands.MissingPermissions):
-                await ctx.send("You have no permission to use this command")
-            elif isinstance(error, commands.BadArgument):
-                await ctx.send("User not exist")
-            else:
-               print(f"err: {str(error)}")
-
-        @self.command()
-        async def profile(ctx, member: discord.Member = None):
-            member = member or ctx.author
-            kicked_at = self.kicked_users.get(member.id)  # check if they were kicked
-
-            embed = discord.Embed(
-                title=f"{member.name}'s Profile",
-                color=discord.Color.random()
-            )
-
-            embed.set_author(name=member.display_name, icon_url=member.avatar.url)
-            embed.set_thumbnail(url=member.avatar.url)
-
-            embed.add_field(name="About", value=" ", inline=False)
-
-            embed.add_field(
-                name="Account Created",
-                value=member.created_at.strftime("%B %d, %Y"),
-                inline=True
-            )
-
-            if isinstance(member, discord.Member):
-                embed.add_field(
-                    name="Joined Server",
-                    value=member.joined_at.strftime("%B %d, %Y"),
-                    inline=True
-                )
-
-            if kicked_at:
-                embed.add_field(
-                    name="Kicked At",
-                    value=kicked_at.strftime("%B %d, %Y at %H:%M"),
-                    inline=False
-                )
-
-            embed.set_footer(text=f"User ID: {member.id}", icon_url=member.avatar.url)
-            await ctx.send(embed=embed)
+        RachelCommand(self)
+        await RachelCommandSuggest(self).sync()
 
     async def _change_bot_status(self): # change the status display
         status = next(self.bot_statuses)
@@ -144,14 +75,18 @@ class RachelBot(commands.Bot):
         channel = self.get_channel(self.welcome_id)
         await channel.send(f"Bye bye {member.mention}")
 
-    async def on_guild_join(self, guild): # Rachel join
+    async def on_guild_join(self, guild): ### When rachel join the server
         channel = guild.system_channel
         if channel:
             await channel.send("What's up, I'm Rachel")
 
 def main():
-    with open("bot_info/token.txt") as file:
+    token_file = Path(__file__).resolve().parent.parent / "bot_info" / "token.txt"
+    with token_file.open(encoding="utf-8") as file:
         token = file.read().strip()
+
+    if not token:
+        raise ValueError(f"Discord token file is empty: {token_file}")
 
     bot = RachelBot(command_prefix="!")
     bot.run(token)
