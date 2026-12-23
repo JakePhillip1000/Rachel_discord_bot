@@ -9,7 +9,8 @@ from google import genai
 ###### This acts like Rachel's AI brain which answers messages fast
 MODEL_NAME = "gemini-3.1-flash-lite"  
 THINKING_LEVEL = "minimal"            
-REQUEST_TIMEOUT = 0.9
+REQUEST_TIMEOUT = 15
+MAX_OUTPUT_TOKENS = 180
 
 REPLY_TO_EVERY_MESSAGE = True          
                                       
@@ -22,8 +23,7 @@ KEY_FILE = Path(__file__).resolve().parent.parent / "bot_info" / "gemini_key.txt
 # Words that suggest the user wants real-time or factual info from the web
 SEARCH_KEYWORDS = (
     "weather", "news", "latest", "today", "current", "price", "score",
-    "who won", "who is", "what is", "when did", "when is", "where is",
-    "how many", "how much", "release date", "update", "2025", "2026",
+    "who won", "release date", "recent update",
 )
 
 ##### Rachel's personality (Angel of Death style)
@@ -152,7 +152,7 @@ class AIResponse:
         except asyncio.TimeoutError:
             reply = None
         if not reply:
-            print("cannot answer in time, try again")
+            await self.send_long_message(message, "I couldn’t get a reply from Gemini right now.")
             return
 
         self.remember(message.channel.id, "Rachel", reply)
@@ -172,7 +172,10 @@ class AIResponse:
             "model": MODEL_NAME,
             "system_instruction": RACHEL_PERSONALITY,
             "input": prompt,
-            "generation_config": {"thinking_level": THINKING_LEVEL},
+            "generation_config": {
+                "thinking_level": THINKING_LEVEL,
+                "max_output_tokens": MAX_OUTPUT_TOKENS,
+            },
             "store": False,
         }
         if use_search:
