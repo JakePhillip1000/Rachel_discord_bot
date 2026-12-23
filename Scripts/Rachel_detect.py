@@ -2,15 +2,38 @@ import random
 import re
 from datetime import datetime
 from discord.ext import commands
+from A_RachelLanguageModel.AIChatbotResponse import AIResponse
+
 
 class RachelDetect:
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.ai = AIResponse(bot)  # Rachel's AI brain
         self.bot.add_listener(self.on_message)
 
     @staticmethod
     def classify_intent(message: str) -> str | None:
         text = message.lower().strip()
+        phrase = " ".join(re.findall(r"\b\w+\b", text))
+
+        ### When saying "Rachel, come in the VC" or something similar, Rachel will join vc
+        if re.fullmatch(
+            r"(?:(?:hey|hi|hello) )?rachel (?:please )?(?:(?:can|could|would) you )?"
+            r"(?:join|come)(?: (?:in|into|to))? (?:the |my |our )?"
+            r"(?:vc|voice chat|voice channel)(?: please)?",
+            phrase,
+        ):
+            return "join_voice"
+
+        #### When saying "Rachel, leave the VC", this will make Rachel leave the VC
+        if re.fullmatch(
+            r"(?:(?:hey|hi|hello) )?rachel (?:please )?(?:(?:can|could|would) you )?"
+            r"(?:leave|disconnect(?: from)?) (?:the |my |our )?"
+            r"(?:vc|voice chat|voice channel)(?: please)?",
+            phrase,
+        ):
+            return "leave_voice"
+
         words = set(re.findall(r"\b[\w']+\b", text))
 
         if words & {"fuck", "shit", "wtf", "damn", "bitch", "asshole"}:
@@ -37,34 +60,58 @@ class RachelDetect:
         return None
 
     async def on_message(self, message):
-        ##### For this one, if have  "!", this belongs to the command
+        ##### Ignore bots, and messages starting with "!" (those are commands)
         if message.author.bot or message.content.startswith("!"):
             return
 
-        intent = self.classify_intent(message.content)
+        intent = self.classify_intent(self.ai.clean_message(message))
+
+        if intent in {"join_voice", "leave_voice"}:
+            if message.guild is None:
+                await message.channel.send("Ask me from a server with a voice channel.")
+                return
+            ctx = await self.bot.get_context(message)
+            if intent == "join_voice":
+                await self.bot.rachel_vc.join_voice(ctx)
+            else:
+                await self.bot.rachel_vc.leave_voice(ctx)
+            return
+
+        if intent is None:
+            await self.ai.handle_message(message)
+            return
+
+        await self.send_saved_reply(message, intent)
+
+    async def send_saved_reply(self, message, intent):
         if intent == "badwords":
-            await message.channel.send(f"{message.author.mention}, calm down... calm down")
+            reply = f"{message.author.mention}, calm down... calm down"
         elif intent == "greeting":
             greeting = random.choice(["Hello", "What's up", "Hey"] )
-            await message.channel.send(f"{greeting} {message.author.mention}")
+            reply = f"{greeting} {message.author.mention}"
         elif intent == "how_are_you":
-            await message.channel.send(random.choice(["Me?", "I'm just a bot, nothing more, nothing less", "Still here, somehow."]))
+            reply = random.choice(["Me?", "I'm just a bot, nothing more, nothing less", "Still here, somehow."])
         elif intent == "abilities":
-            await message.channel.send("I can play music, chat, and help around the server yeahhh that's something, right? or no?")
+            reply = "I can play music, chat, and help around the server yeahhh that's something, right? or no?"
         elif intent == "name":
-            await message.channel.send("I'm Rachel Gardner.")
+            reply = "I'm Rachel Gardner"
         elif intent == "farewell":
             now = datetime.now()
             if now.hour >= 21 or now.hour < 6:
                 options = ["Goodnight", "gn", "💤"]
             else:
                 options = ["Goodbye", "See you", "Bye bye"]
-            await message.channel.send(random.choice(options))
+            reply = random.choice(options)
         elif intent == "current_time":
-            await message.channel.send(datetime.now().strftime("%H:%M"))
+            reply = datetime.now().strftime("%H:%M")
         elif intent == "love":
-            await message.channel.send(random.choice(["I like you too ❤️", "Aww, ❤️", "I also 😍"]))
+            reply = random.choice(["I like you too ❤️", "Aww, ❤️", "I also 😍"])
         elif intent == "promise":
-            await message.channel.send(random.choice(["Some day we will...", "Hope to see you again.", "We will, but..."]))
+            reply = random.choice(["Some day we will...", "Hope to see you again.", "We will, but..."])
         elif intent == "assign_work":
-            await message.channel.send(random.choice(["Huhh, what kind of work?", "I can try. Tell me what needs doing."]))
+            reply = random.choice(["Huhh, what kind of work?", "I can try some"])
+
+        await message.channel.send(reply)
+        channel_id = message.channel.id
+        self.ai.remember(channel_id, message.author.display_name, self.ai.clean_message(message))
+        self.ai.remember(channel_id, "Rachel", reply)

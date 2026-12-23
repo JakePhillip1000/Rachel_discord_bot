@@ -7,7 +7,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-
 class RachelCommand:
     def __init__(self, bot: commands.Bot):
         settings_file = Path(__file__).resolve().parent.parent / "bot_info" / "profiles.json"
@@ -101,7 +100,7 @@ class RachelCommand:
                 embed.add_field(name="Badges", value=preferences["badges"], inline=False)
             await ctx.send(embed=embed)
 
-        # The group fallback registers /profile display.
+        # TThe profile display
         @profile.command(name="display", with_app_command=False)
         async def display(ctx, member: discord.Member = None):
             await profile.callback(ctx, member)

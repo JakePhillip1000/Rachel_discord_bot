@@ -35,11 +35,9 @@ class RachelBot(commands.Bot):
         ])
 
         self.welcome_id = 1379448310330429573
-        self.kicked_users = {} # kicked users dict
+        self.kicked_users = {} 
         self.known_bots = set()
-        self.rachel_vc = RachelVC(self) # call only the __init__ part of RachelVC class
-
-        # this method will bind the loop (call the methods)
+        self.rachel_vc = RachelVC(self) 
         self.change_bot_status = tasks.loop(seconds=10)(self._change_bot_status)
 
     async def setup_hook(self): ### the built in function
@@ -51,15 +49,17 @@ class RachelBot(commands.Bot):
         RachelCommand(self)
         await RachelCommandSuggest(self).sync()
 
-    async def _change_bot_status(self): # change the status display
+    async def _change_bot_status(self): 
         status = next(self.bot_statuses)
         await self.change_presence(activity=discord.CustomActivity(name=status))
 
     async def on_ready(self):
         print(f"{self.user} is now online")
-        self.change_bot_status.start()
+        if not self.change_bot_status.is_running():
+            self.change_bot_status.start()
+        asyncio.create_task(self.rachel_detect.ai.warm_up())
 
-    async def on_member_join(self, member): # human and bot join
+    async def on_member_join(self, member):
         print(f"Member joined: {member}") 
         channel = self.get_channel(self.welcome_id)
         if channel:
