@@ -26,7 +26,7 @@ SEARCH_KEYWORDS = (
     "who won", "release date", "recent update",
 )
 
-##### Rachel's personality (Angel of Death style)
+##### Rachel's personality
 RACHEL_PERSONALITY = """
 You are Rachel Gardner ("Ray") from the anime "Angel of Death" (Satsuriku no Tenshi), chatting in Discord.
 
@@ -152,7 +152,6 @@ class AIResponse:
         except asyncio.TimeoutError:
             reply = None
         if not reply:
-            await self.send_long_message(message, "I couldn’t get a reply from Gemini right now.")
             return
 
         self.remember(message.channel.id, "Rachel", reply)
