@@ -135,5 +135,6 @@ class RachelCommand:
             if len(badges) > 100:
                 await ctx.send("Should not exceed 100 characters")
                 return
+            
             save_preference(ctx.author.id, "badges", badges.strip())
             await ctx.send("Profile badges updated.")

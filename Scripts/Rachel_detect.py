@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 from discord.ext import commands
 from A_RachelLanguageModel.AIChatbotResponse import AIResponse
-
+from Scripts.RachelVoiceMessage import voice_reply_to
 
 class RachelDetect:
     def __init__(self, bot: commands.Bot):
@@ -64,11 +64,12 @@ class RachelDetect:
         if message.author.bot or message.content.startswith("!"):
             return
 
-        intent = self.classify_intent(self.ai.clean_message(message))
+        text = self.ai.clean_message(message)
+        intent = self.classify_intent(text)
 
         if intent in {"join_voice", "leave_voice"}:
             if message.guild is None:
-                await message.channel.send("Ask me from a server with a voice channel.")
+                await self.ai.send_long_message(message, "Ask me from a server with a voice channel.")
                 return
             ctx = await self.bot.get_context(message)
             if intent == "join_voice":
@@ -77,7 +78,7 @@ class RachelDetect:
                 await self.bot.rachel_vc.leave_voice(ctx)
             return
 
-        if intent is None:
+        if intent is None or voice_reply_to(text):
             await self.ai.handle_message(message)
             return
 
@@ -111,7 +112,7 @@ class RachelDetect:
         elif intent == "assign_work":
             reply = random.choice(["Huhh, what kind of work?", "I can try some"])
 
-        await message.channel.send(reply)
+        await self.ai.send_long_message(message, reply)
         channel_id = message.channel.id
         self.ai.remember(channel_id, message.author.display_name, self.ai.clean_message(message))
         self.ai.remember(channel_id, "Rachel", reply)

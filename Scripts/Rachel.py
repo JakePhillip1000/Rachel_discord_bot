@@ -44,9 +44,11 @@ class RachelBot(commands.Bot):
         from Scripts.RachelCommand import RachelCommand
         from Scripts.RachelCommandSuggestion import RachelCommandSuggest
         from Scripts.Rachel_detect import RachelDetect
+        from Scripts.RachelVoiceMessage import RachelVoiceMessage
         self.rachel_detect = RachelDetect(self)
 
         RachelCommand(self)
+        RachelVoiceMessage(self)
         await RachelCommandSuggest(self).sync()
 
     async def _change_bot_status(self): 

@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 import discord
 from google import genai
+from Scripts.RachelVoiceMessage import VOICE_CLIPS, normalize_phrase, send_voice_clip, voice_reply_to
 
 ###### This acts like Rachel's AI brain which answers messages fast
 MODEL_NAME = "gemini-3.1-flash-lite"  
@@ -13,14 +14,13 @@ REQUEST_TIMEOUT = 15
 MAX_OUTPUT_TOKENS = 180
 
 REPLY_TO_EVERY_MESSAGE = True          
-                                      
+
 MEMORY_SIZE = 12                      
 COOLDOWN_SECONDS = 1                   
 SMART_GOOGLE_SEARCH = True            
 
 KEY_FILE = Path(__file__).resolve().parent.parent / "bot_info" / "gemini_key.txt"
 
-# Words that suggest the user wants real-time or factual info from the web
 SEARCH_KEYWORDS = (
     "weather", "news", "latest", "today", "current", "price", "score",
     "who won", "release date", "recent update",
@@ -146,7 +146,7 @@ class AIResponse:
         use_search = self.needs_web_search(text)
 
         try:
-            reply = await asyncio.wait_for(
+            reply = voice_reply_to(text) or await asyncio.wait_for(
                 self.ask_ai(message, use_search=use_search), timeout=REQUEST_TIMEOUT
             )
         except asyncio.TimeoutError:
@@ -182,10 +182,7 @@ class AIResponse:
             settings["tools"] = [{"type": "google_search"}]
 
         try:
-            result = await self.client.aio.interactions.create(
-                **settings,
-                timeout=REQUEST_TIMEOUT,
-            )
+            result = await self.client.aio.interactions.create(**settings, timeout=REQUEST_TIMEOUT,)
         except Exception as error:
             print(f"[Rachel AI] Error talking to Gemini: {error}")
             return None
@@ -201,7 +198,14 @@ class AIResponse:
         return reply
 
     async def send_long_message(self, message: discord.Message, text: str):
+        phrase = normalize_phrase(text)
+        for clip_name, (_, translation) in VOICE_CLIPS.items():
+            if phrase in {normalize_phrase(translation), "i m " + normalize_phrase(translation)}:
+                if await send_voice_clip(self.bot, message.channel.id, clip_name, message.id):
+                    return
+                break
         chunks = [text[i:i + 1900] for i in range(0, len(text), 1900)]
         await message.reply(chunks[0], mention_author=False)
+
         for chunk in chunks[1:]:
             await message.channel.send(chunk)
