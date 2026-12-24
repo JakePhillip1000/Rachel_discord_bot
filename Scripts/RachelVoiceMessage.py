@@ -4,6 +4,7 @@ import io
 import json
 import re
 import subprocess
+from imageio_ffmpeg import get_ffmpeg_exe
 from array import array
 from pathlib import Path
 import discord
@@ -39,7 +40,7 @@ def voice_reply_to(text):
 
 def prepare_voice_clip(audio_path):
     pcm = subprocess.check_output([
-        "ffmpeg", "-v", "error", "-i", str(audio_path),
+        get_ffmpeg_exe(), "-v", "error", "-i", str(audio_path),
         "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1",
     ], timeout=10)
     samples = array("h", pcm)
@@ -54,7 +55,7 @@ def prepare_voice_clip(audio_path):
     loudest = max(1, max(peaks))
     waveform = base64.b64encode(bytes(round(255 * peak / loudest) for peak in peaks)).decode("ascii")
     opus = subprocess.check_output([
-        "ffmpeg", "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "1",
+        get_ffmpeg_exe(), "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "1",
         "-i", "pipe:0", "-c:a", "libopus", "-application", "voip", "-f", "ogg", "pipe:1",
     ], input=pcm, timeout=10)
     return opus, len(samples) / 48000, waveform

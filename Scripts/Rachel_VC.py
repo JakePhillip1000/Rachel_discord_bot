@@ -2,24 +2,127 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import asyncio
+import logging
 import shlex
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Lock, current_thread
 import yt_dlp
+from imageio_ffmpeg import get_ffmpeg_exe
+from Scripts.RachelVoiceClient import RachelVoiceClient
+
+PROBE_TIMEOUT = 8
+VOICE_CHECK_DELAY = 6
+DOWNLOAD_TIMEOUT = 120
+PROBE_FRAMES = 250 
+
+class VoiceDropMonitor:
+    def __init__(self):
+        self.logger = logging.getLogger("discord.voice_client")
+        self.lock = Lock()
+        self.readers = {}
+
+    def start(self, source):
+        with self.lock:
+            if not self.readers:
+                self.level = self.logger.level
+                self.threshold = self.logger.getEffectiveLevel()
+                self.logger.addFilter(self)
+                if self.threshold > logging.DEBUG:
+                    self.logger.setLevel(logging.DEBUG)
+            self.readers[source] = current_thread()
+            if self.logger.isEnabledFor(logging.DEBUG):
+                source.udp_drop_logs = 0
+
+    def filter(self, record):
+        if (record.levelno == logging.DEBUG and record.funcName == "send_audio_packet"
+                and record.msg == "A packet has been dropped (seq: %s, timestamp: %s)"):
+            with self.lock:
+                for source, thread in self.readers.items():
+                    if thread is current_thread() and source.udp_drop_logs is not None:
+                        source.udp_drop_logs += 1
+
+        return record.levelno >= self.threshold
+
+    def stop(self, source):
+        with self.lock:
+            if self.readers.pop(source, None) is not None and not self.readers:
+                if self.threshold > logging.DEBUG and self.logger.level == logging.DEBUG:
+                    self.logger.setLevel(self.level)
+                self.logger.removeFilter(self)
+
+
+drop_monitor = VoiceDropMonitor()
+
+def dave_snapshot(state):
+    def flag(obj, name):
+        value = getattr(obj, name, None)
+        return value if isinstance(value, bool) else None
+
+    version = getattr(state, "dave_protocol_version", None)
+    session = getattr(state, "dave_session", None)
+    return (f"dave_ready={flag(state, 'can_encrypt')} "
+            f"dave_version={version if type(version) is int else None} "
+            f"dave_session={session is not None} "
+            f"session_ready={flag(session, 'ready')} "
+            f"session_can_encrypt={flag(session, 'can_encrypt')}")
 
 class MusicAudio(discord.FFmpegPCMAudio):
+    udp_drop_logs = None
+    frames = nonzero = peak = 0
+    silent_frames = 0
     first_frame = b""
     temporary_audio = None
 
+    def prime(self, limit):
+        while self.silent_frames < limit:
+            frame = super().read()
+            if not frame:
+                return False
+            if any(frame):
+                self.first_frame = frame
+                return True
+            self.silent_frames += 1
+        return True
+
+    async def prepare(self, live=False):
+        worker = asyncio.get_running_loop().run_in_executor(
+            None, self.prime, 1 if live else PROBE_FRAMES
+        )
+        try:
+            return await asyncio.wait_for(asyncio.shield(worker), PROBE_TIMEOUT)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            if not worker.done():
+                self._stopped = True
+                self._process.kill()
+            await asyncio.gather(worker, return_exceptions=True)
+            raise
+
     def read(self):
-        if self.first_frame:
+        if not self.frames:
+            drop_monitor.start(self)
+        if self.silent_frames:
+            self.silent_frames -= 1
+            frame = bytes(discord.opus.Encoder.FRAME_SIZE)
+        elif self.first_frame:
             frame = self.first_frame
             self.first_frame = b""
-            return frame
-        return super().read()
+        else:
+            frame = super().read()
+        if frame:
+            self.frames += 1
+            if any(frame):
+                self.nonzero += 1
+                if self.frames <= 300:
+                    self.peak = max(self.peak, max(map(abs, memoryview(frame).cast("h"))))
+        return frame
 
     def cleanup(self):
+        drop_monitor.stop(self)
+        stdout = getattr(self, "_stdout", None)
         super().cleanup()
+        if stdout:
+            stdout.close()
         if self.temporary_audio:
             self.temporary_audio.cleanup()
             self.temporary_audio = None
@@ -31,6 +134,7 @@ class RachelVC:
 
         self.queue = {}
         self.current_song = {}
+        self.starting = {}
         self.register_commands()
         self.bot.add_listener(self.on_voice_state_update)
 
@@ -68,6 +172,10 @@ class RachelVC:
             if voice and voice.is_paused():
                 voice.resume()
                 await ctx.send("Resumed.")
+            elif (voice and voice.is_connected() and self.queue.get(ctx.guild.id)
+                  and ctx.guild.id not in self.current_song):
+                await ctx.defer()
+                await self.play_next(ctx.guild, ctx.channel)
             else:
                 await ctx.send("Nothing is paused.")
 
@@ -110,9 +218,10 @@ class RachelVC:
 
             # Ignore the old player's callback and advance exactly once.
             self.current_song.pop(ctx.guild.id)
+            self.cancel_startup(ctx.guild.id)
             voice.stop()
             await ctx.defer()
-            if not await self.play_next(ctx.guild, ctx.channel):
+            if not await self.play_next(ctx.guild, ctx.channel) and not self.queue.get(ctx.guild.id):
                 await ctx.send("Skipped. No more songs in the queue.")
 
     #### Rachel joining the VC via chat (not command)
@@ -127,7 +236,7 @@ class RachelVC:
 
         await ctx.defer()
         try:
-            await voice.channel.connect(self_deaf=False, self_mute=False)
+            await voice.channel.connect(cls=RachelVoiceClient, self_deaf=False, self_mute=False)
         except (discord.DiscordException, asyncio.TimeoutError):
             await ctx.send("I couldn't join your voice channel.")
             return
@@ -157,6 +266,21 @@ class RachelVC:
     def clear_music(self, guild_id):
         self.queue.pop(guild_id, None)
         self.current_song.pop(guild_id, None)
+        self.cancel_startup(guild_id)
+
+    def cancel_startup(self, guild_id):
+        pending = self.starting.pop(guild_id, None)
+        if pending:
+            pending.cancel()
+
+    async def startup_step(self, guild_id, operation):
+        task = asyncio.create_task(operation)
+        self.starting[guild_id] = task
+        try:
+            return await task
+        finally:
+            if self.starting.get(guild_id) is task:
+                self.starting.pop(guild_id)
 
     async def on_voice_state_update(self, member, before, after):
         if member.id == self.bot.user.id and before.channel and after.channel is None:
@@ -194,7 +318,7 @@ class RachelVC:
                 if not author_voice or not author_voice.channel:
                     await ctx.send("Join a VC first!")
                     return
-                await author_voice.channel.connect(self_deaf=False, self_mute=False)
+                await author_voice.channel.connect(cls=RachelVoiceClient, self_deaf=False, self_mute=False)
         except (discord.DiscordException, asyncio.TimeoutError, RuntimeError) as error:
             print(f"Music connection failed: {error}")
             await ctx.send("I couldn't join your voice channel.")
@@ -240,11 +364,17 @@ class RachelVC:
             "url": data["url"],
             "headers": data.get("http_headers") or {},
             "page": data.get("webpage_url"),
+            "live": bool(data.get("is_live") or data.get("live_status") == "is_live"),
         }
 
     @staticmethod
-    def download_audio(page, folder):
+    def download_audio(page, folder, stopped):
+        def check_cancelled(_):
+            if stopped.is_set():
+                raise yt_dlp.utils.DownloadCancelled()
+
         options = {
+            "progress_hooks": [check_cancelled],
             "format": "bestaudio/best",
             "check_formats": "selected",
             "noplaylist": True,
@@ -257,11 +387,33 @@ class RachelVC:
             data = downloader.extract_info(page, download=True)
             return downloader.prepare_filename(data)
 
+    async def download_fallback(self, page):
+        folder = TemporaryDirectory(prefix="rachel-audio-", ignore_cleanup_errors=True)
+        stopped = Event()
+        worker = asyncio.get_running_loop().run_in_executor(
+            None, self.download_audio, page, folder.name, stopped
+        )
+        try:
+            path = await asyncio.wait_for(asyncio.shield(worker), DOWNLOAD_TIMEOUT)
+        except BaseException:
+            stopped.set()
+            def discard(done):
+                if not done.cancelled():
+                    done.exception()
+                folder.cleanup()
+
+            worker.add_done_callback(discard)
+            raise
+        return path, folder
+
     async def play_next(self, guild, channel):
         queue = self.queue.get(guild.id)
         voice = guild.voice_client
 
         if queue and voice and voice.is_connected():
+            if not isinstance(voice, RachelVoiceClient):
+                await channel.send("Voice client lacks Rachel's DAVE adapter. Please leave and rejoin.")
+                return False
             bot_voice = guild.me.voice
             if bot_voice and bot_voice.suppress:
                 await channel.send("A Stage moderator needs to invite me to speak before I can play audio.")
@@ -279,6 +431,18 @@ class RachelVC:
             loop = asyncio.get_running_loop()
             source = None
             try:
+                if isinstance(voice, RachelVoiceClient):
+                    try:
+                        await self.startup_step(guild.id, voice.wait_for_media())
+                    except asyncio.TimeoutError:
+                        if self.current_song.get(guild.id) is song:
+                            self.current_song.pop(guild.id)
+                            queue.insert(0, song)
+                            print(f"[voice] encryption timeout {dave_snapshot(voice._connection)}")
+                            await self.report_failure(channel, "Voice encryption isn't ready. Song kept in queue. Try !resume.")
+                        return False
+                    if self.current_song.get(guild.id) is not song:
+                        return False
                 input_options = "-rw_timeout 15000000"
                 if song["url"].startswith(("https://", "http://")):
                     input_options += " -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
@@ -290,48 +454,79 @@ class RachelVC:
 
                 source = MusicAudio(
                     song["url"],
+                    executable=get_ffmpeg_exe(),
                     before_options=input_options,
                     options="-map 0:a:0 -vn -flush_packets 1",
                 )
 
+                can_retry = bool(song["page"]) and not song.get("live")
+                ready = False
                 try:
-                    source.first_frame = await asyncio.wait_for(
-                        asyncio.to_thread(source.read), timeout=8
+                    ready = await self.startup_step(
+                        guild.id, source.prepare(live=song.get("live", False))
                     )
                 except asyncio.TimeoutError:
-                    pass
-                if not source.first_frame and song["page"]:
+                    if not can_retry:
+                        raise
+                if not ready and can_retry:
                     source.cleanup()
                     source = None
                     if self.current_song.get(guild.id) is not song:
                         return False
-                    temporary_audio = TemporaryDirectory(
-                        prefix="rachel-audio-", ignore_cleanup_errors=True
+                    path, temporary_audio = await self.startup_step(
+                        guild.id, self.download_fallback(song["page"])
                     )
+                    if self.current_song.get(guild.id) is not song:
+                        temporary_audio.cleanup()
+                        return False
                     try:
-                        path = await asyncio.to_thread(
-                            self.download_audio, song["page"], temporary_audio.name
-                        )
-                        source = MusicAudio(path, options="-map 0:a:0 -vn")
+                        source = MusicAudio(path, executable=get_ffmpeg_exe(), options="-map 0:a:0 -vn")
                     except BaseException:
                         temporary_audio.cleanup()
                         raise
                     source.temporary_audio = temporary_audio
-                    source.first_frame = await asyncio.wait_for(
-                        asyncio.to_thread(source.read), timeout=8
-                    )
+                    ready = await self.startup_step(guild.id, source.prepare())
                 if self.current_song.get(guild.id) is not song:
                     source.cleanup()
                     return False
-                if not source.first_frame:
-                    raise RuntimeError("FFmpeg returned no audio frames.")
+                if not ready:
+                    raise RuntimeError("FFmpeg returned no non-silent audio frames.")
+
+                initial = getattr(voice, "sequence", None)
+                blocked_start = voice.blocked_frames
+                fallback = source.temporary_audio is not None
+
+                def snapshot():
+                    if self.current_song.get(guild.id) is not song:
+                        return
+                    seq = getattr(voice, "sequence", None)
+                    attempts = (seq - initial) % 65536 if isinstance(seq, int) and isinstance(initial, int) else None
+                    state = getattr(voice, "_connection", None)
+                    print(f"[voice] frames={source.frames} nonzero={source.nonzero} "
+                          f"peak_first_6s={source.peak} fallback={fallback} "
+                          f"packet_attempts={attempts} udp_drop_logs={source.udp_drop_logs} "
+                          f"media_blocked={voice.blocked_frames - blocked_start} "
+                          f"connected={bool(voice.is_connected())} "
+                          f"playing={bool(voice.is_playing())} paused={bool(voice.is_paused())} "
+                          f"{dave_snapshot(state)}")
 
                 def after_play(error, finished_song=song):
+                    drop_monitor.stop(source)
+                    print(f"[voice] ended frames={source.frames} nonzero={source.nonzero} "
+                          f"error={type(error).__name__ if error else None} udp_drop_logs={source.udp_drop_logs}")
                     asyncio.run_coroutine_threadsafe(
                         self.finish_song(guild, channel, finished_song, error), loop
                     )
 
                 voice.play(source, after=after_play)
+                loop.call_later(VOICE_CHECK_DELAY, snapshot)
+            except asyncio.CancelledError:
+                if source:
+                    source.cleanup()
+                if self.current_song.get(guild.id) is not song:
+                    return False
+                self.current_song.pop(guild.id)
+                raise
             except (discord.DiscordException, OSError, RuntimeError, asyncio.TimeoutError, yt_dlp.utils.DownloadError) as error:
                 if source:
                     source.cleanup()
@@ -339,8 +534,8 @@ class RachelVC:
                     return False
 
                 self.current_song.pop(guild.id)
-                print(f"Playback failed: {error}")
-                await channel.send(f"Cannot play **{song['title']}**")
+                print(f"Playback failed: {type(error).__name__}")
+                await self.report_failure(channel, f"Cannot play **{song['title']}**")
 
                 if self.queue.get(guild.id) is not queue:
                     return False
@@ -350,11 +545,18 @@ class RachelVC:
             return True
         return False
 
+    @staticmethod
+    async def report_failure(channel, message):
+        try:
+            await channel.send(message)
+        except discord.DiscordException as error:
+            print(f"Playback notification failed: {type(error).__name__}")
+
     async def finish_song(self, guild, channel, song, error):
         if self.current_song.get(guild.id) is not song:
             return
         self.current_song.pop(guild.id)
         if error:
-            print(f"Playback error: {error}")
-            await channel.send(f"Playback failed for **{song['title']}** ({type(error).__name__}).")
+            print(f"Playback error: {type(error).__name__}")
+            await self.report_failure(channel, f"Playback failed for **{song['title']}** ({type(error).__name__}).")
         await self.play_next(guild, channel)
