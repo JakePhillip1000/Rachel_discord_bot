@@ -64,6 +64,10 @@ class RachelDetect:
         if message.author.bot or message.content.startswith("!"):
             return
 
+        if self.ai.image_attachments(message):
+            await self.ai.handle_message(message)
+            return
+
         text = self.ai.clean_message(message)
         intent = self.classify_intent(text)
 
