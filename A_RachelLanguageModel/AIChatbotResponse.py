@@ -166,7 +166,9 @@ class AIResponse:
         self.remember(message.channel.id, "Rachel", reply)
         await self.send_long_message(message, reply)
 
-    async def ask_ai(self, message: discord.Message, use_search: bool = False) -> str | None:
+    async def ask_ai(
+        self, message: discord.Message, use_search: bool = False, *, focus_on_message: bool = False
+    ) -> str | None:
         chat_history = "\n".join(self.memory.get(message.channel.id, []))
         now = datetime.now().strftime("%A, %d %B %Y, %H:%M")
 
@@ -175,6 +177,8 @@ class AIResponse:
             f"Recent chat:\n{chat_history}\n\n"
             f"Reply as Rachel to {message.author.display_name}."
         )
+        if focus_on_message:
+            prompt += f"\n\nReply specifically to this message:\n{self.clean_message(message)}"
 
         settings = {
             "model": MODEL_NAME,

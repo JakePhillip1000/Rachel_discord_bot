@@ -91,7 +91,9 @@ def main():
         raise ValueError(f"Discord token file is empty: {token_file}")
 
     bot = RachelBot(command_prefix="!")
-    bot.run(token)
+    from HumanResponse.InboxWindow import run_inbox
+
+    run_inbox(bot, token)
 
 if __name__ == "__main__":
     main()

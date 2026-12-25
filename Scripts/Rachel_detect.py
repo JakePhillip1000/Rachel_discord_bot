@@ -1,14 +1,17 @@
+import asyncio
 import random
 import re
 from datetime import datetime
 from discord.ext import commands
 from A_RachelLanguageModel.AIChatbotResponse import AIResponse
+from A_RachelLanguageModel.ReplyOtherMessage import ReplyingOtherMessages
 from Scripts.RachelVoiceMessage import voice_reply_to
 
 class RachelDetect:
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.ai = AIResponse(bot)  # Rachel's AI brain
+        self.reply_other = ReplyingOtherMessages(self.ai)
         self.bot.add_listener(self.on_message)
 
     @staticmethod
@@ -60,8 +63,26 @@ class RachelDetect:
         return None
 
     async def on_message(self, message):
+        inbox = getattr(self.bot, "response_inbox", None)
+        if inbox is None:
+            await self._respond_to_message(message)
+            return
+        if inbox.human_mode: #### Human mode, rachel will not response, I will be the one who response to msg
+            return
+
+        task = asyncio.current_task()
+        inbox.automatic_tasks.add(task)
+        try:
+            await self._respond_to_message(message)
+        finally:
+            inbox.automatic_tasks.discard(task)
+
+    async def _respond_to_message(self, message):
         ##### Ignore bots, and messages starting with "!" (those are commands)
         if message.author.bot or message.content.startswith("!"):
+            return
+
+        if await self.reply_other.handle(message):
             return
 
         if self.ai.image_attachments(message):

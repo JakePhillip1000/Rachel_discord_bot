@@ -4,3 +4,4 @@ google-genai
 requests
 yt-dlp[default]
 imageio-ffmpeg
+PyQt6
